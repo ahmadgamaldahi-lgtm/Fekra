@@ -365,7 +365,7 @@
       <div class="dropzone" id="tplDropzone" onclick="document.getElementById('tplFileInput').click()">
         <input type="file" id="tplFileInput" accept=".xlsx">
         <div style="font-weight:700; color:var(--primary); font-size:0.98rem;">ارفع ملف الفورم (<span class="en">Attendance_Sheet.xlsx</span>)</div>
-        <div style="font-size:0.82rem; color:var(--muted); margin-top:4px;">يحافظ على اللوجو والتنسيق والـ Page Setup 100% في كل شيت</div>
+        <div style="font-size:0.82rem; color:var(--muted); margin-top:4px;">يحافظ على اللوجو والتنسيق والـ Page Setup 100% في كل صفحة</div>
       </div>
       <div class="file-list" id="tplFileStatus"></div>
     </div>
@@ -431,7 +431,7 @@
     </div>
 
     <p style="font-size:0.86rem; color:var(--muted); margin-top:0;">
-      زرار التحميل الكبير ينزلك <strong>ملف إكسل واحد فقط</strong> جواه كل قاعة في شيت (Tab) مستقل بنفس اللوجو والتنسيق، وتقدر برضه تنزل أي قاعة لوحدها من الزرار اللي جنبها.
+      كل صفحة تستوعب <strong>30 طالباً كحد أقصى</strong>؛ وإذا زاد عدد طلاب القاعة عن 30 طالب يتم فتح صفحة جديدة تلقائياً بنفس الفورم واللوجو مع استكمال الترقيم المسلسل من 31 وإظهار إجمالي طلاب القاعة في الهيدر.
     </p>
 
     <table id="hallsTable">
@@ -444,7 +444,7 @@
           <th>من كود (<span class="en">From ID</span>)</th>
           <th>إلى كود (<span class="en">To ID</span>)</th>
           <th style="width:85px;">الطلاب</th>
-          <th style="width:135px;">الحالة</th>
+          <th style="width:155px;">الحالة</th>
           <th style="width:110px;">تنزيل منفرد</th>
           <th style="width:55px;">حذف</th>
         </tr>
@@ -486,7 +486,9 @@ const PRESET_COURSES = [
   { code: 'BAS 131', name: 'Engineering Chemistry' }
 ];
 
-let uploadedFilesStore = []; // [{ id, fileName, dept, workbook }]
+const MAX_STUDENTS_PER_PAGE = 30;
+
+let uploadedFilesStore = [];
 let allCoursesData = {};
 let templateArrayBuffer = null;
 let currentStudents = [];
@@ -567,7 +569,6 @@ function renderFileChips() {
 
 function rebuildAllCoursesFromStore() {
   allCoursesData = {};
-  // Sort so department-specific files are processed before ALL files
   const sorted = [...uploadedFilesStore].sort((a, b) => {
     const da = a.dept === 'ALL' ? 1 : 0;
     const db = b.dept === 'ALL' ? 1 : 0;
@@ -585,7 +586,6 @@ async function handleRawFiles(files) {
       const buf = await file.arrayBuffer();
       const wb = XLSX.read(buf, { type: 'array' });
       const detectedDept = detectDeptFromFilename(file.name);
-      // Replace if a file with same name already exists
       uploadedFilesStore = uploadedFilesStore.filter(f => f.fileName !== file.name);
       uploadedFilesStore.push({
         id: 'f_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
@@ -986,7 +986,9 @@ function recalcHalls() {
       statusTd.innerHTML = '<span style="color:#B45309; font-size:0.82rem;">⚠ تكرار طلاب</span>';
     } else {
       const modeTag = res.mode === 'remaining' ? 'باقي الطلاب' : (res.mode === 'all' ? 'الكل' : 'نطاق');
-      statusTd.innerHTML = `<span style="color:var(--success); font-size:0.82rem;">✓ ${modeTag} (${res.students.length})</span>`;
+      const pagesCount = Math.ceil(res.students.length / MAX_STUDENTS_PER_PAGE);
+      const pagesBadge = pagesCount > 1 ? ` · ${pagesCount} صفحات` : '';
+      statusTd.innerHTML = `<span style="color:var(--success); font-size:0.82rem;">✓ ${modeTag} (${res.students.length}${pagesBadge})</span>`;
     }
   });
 
@@ -1008,8 +1010,9 @@ function recalcHalls() {
 }
 
 // =========================================================================
-// MULTI-SHEET NATIVE OOXML BUILDER (Creates 1 XLSX with N sheets, cloning
-// sheet1.xml, drawing1.xml, printerSettings1.bin, and sharedStrings.xml)
+// MULTI-SHEET NATIVE OOXML BUILDER (Fixed 30 students per sheet; overflows
+// automatically onto new sheets with continuous serial numbering & total
+// hall count in P11)
 // =========================================================================
 
 function colLetterToNum(letters) {
@@ -1023,13 +1026,6 @@ function colLetterToNum(letters) {
 function parseCellRef(ref) {
   const m = ref.match(/^([A-Z]+)(\d+)$/);
   return { col: m[1], colNum: colLetterToNum(m[1]), row: parseInt(m[2], 10) };
-}
-
-function shiftRangeRef(rangeStr, delta) {
-  return rangeStr.replace(/([A-Z]+)(\d+)/g, (_, col, rStr) => {
-    const r = parseInt(rStr, 10);
-    return r >= 44 ? `${col}${r + delta}` : `${col}${r}`;
-  });
 }
 
 function setCellSharedString(cEl, text, doc, getSharedStringIdx) {
@@ -1054,24 +1050,11 @@ function setCellNumber(cEl, numVal, doc) {
   cEl.appendChild(vEl);
 }
 
-function setCellFormula(cEl, formulaText, cachedVal, doc) {
-  Array.from(cEl.children).forEach(ch => cEl.removeChild(ch));
-  cEl.removeAttribute('t');
-  const ns = doc.documentElement.namespaceURI;
-  const fEl = doc.createElementNS(ns, 'f');
-  fEl.textContent = formulaText;
-  const vEl = doc.createElementNS(ns, 'v');
-  vEl.textContent = String(cachedVal);
-  cEl.appendChild(fEl);
-  cEl.appendChild(vEl);
-}
-
-function populateSingleSheetXml(sheetXmlStr, students, meta, getSharedStringIdx, isFirstSheet) {
+function populateSingleSheetXml(sheetXmlStr, pageStudents, meta, getSharedStringIdx, isFirstSheet) {
   const parser = new DOMParser();
   const doc = parser.parseFromString(sheetXmlStr, 'application/xml');
   const ns = doc.documentElement.namespaceURI;
 
-  // Ensure only the first sheet is marked tabSelected="1"
   const sheetViews = doc.getElementsByTagName('sheetView');
   if (sheetViews.length > 0) {
     if (isFirstSheet) {
@@ -1122,103 +1105,39 @@ function populateSingleSheetXml(sheetXmlStr, students, meta, getSharedStringIdx,
   setCellSharedString(getOrCreateCell(10, 'P'), meta.period, doc, getSharedStringIdx);
   setCellSharedString(getOrCreateCell(11, 'D'), meta.hallName, doc, getSharedStringIdx);
 
-  // 2. Extend rows if students > 30
-  const baseCapacity = 30;
-  const count = students.length;
-  const extra = Math.max(0, count - baseCapacity);
+  // 2. Fixed 30 Student Rows per sheet with continuous serial index (startIndex + i)
+  const count = pageStudents.length;
+  const startIndex = meta.startIndex || 1;
 
-  if (extra > 0) {
-    const rowsToShift = Array.from(rowMap.keys()).filter(r => r >= 44).sort((a, b) => b - a);
-    rowsToShift.forEach(oldR => {
-      const newR = oldR + extra;
-      const rowEl = rowMap.get(oldR);
-      rowEl.setAttribute('r', String(newR));
-      Array.from(rowEl.getElementsByTagName('c')).forEach(cEl => {
-        const ref = cEl.getAttribute('r');
-        const m = ref.match(/^([A-Z]+)\d+$/);
-        if (m) cEl.setAttribute('r', `${m[1]}${newR}`);
-      });
-      rowMap.delete(oldR);
-      rowMap.set(newR, rowEl);
-    });
-
-    const templateRow14 = rowMap.get(14);
-    const firstShiftedFooterRow = rowMap.get(44 + extra) || null;
-
-    for (let i = 0; i < extra; i++) {
-      const newR = 44 + i;
-      const clonedRow = templateRow14.cloneNode(true);
-      clonedRow.setAttribute('r', String(newR));
-      Array.from(clonedRow.getElementsByTagName('c')).forEach(cEl => {
-        const ref = cEl.getAttribute('r');
-        const m = ref.match(/^([A-Z]+)\d+$/);
-        if (m) cEl.setAttribute('r', `${m[1]}${newR}`);
-        Array.from(cEl.children).forEach(ch => cEl.removeChild(ch));
-        cEl.removeAttribute('t');
-      });
-      if (firstShiftedFooterRow) {
-        sheetData.insertBefore(clonedRow, firstShiftedFooterRow);
-      } else {
-        sheetData.appendChild(clonedRow);
-      }
-      rowMap.set(newR, clonedRow);
-    }
-
-    const mergeCellsEl = doc.getElementsByTagName('mergeCells')[0];
-    if (mergeCellsEl) {
-      Array.from(mergeCellsEl.getElementsByTagName('mergeCell')).forEach(mc => {
-        const ref = mc.getAttribute('ref');
-        mc.setAttribute('ref', shiftRangeRef(ref, extra));
-      });
-      for (let i = 0; i < extra; i++) {
-        const r = 44 + i;
-        [`A${r}:B${r}`, `C${r}:K${r}`, `L${r}:O${r}`, `P${r}:S${r}`].forEach(rng => {
-          const newMc = doc.createElementNS(ns, 'mergeCell');
-          newMc.setAttribute('ref', rng);
-          mergeCellsEl.appendChild(newMc);
-        });
-      }
-      mergeCellsEl.setAttribute('count', String(mergeCellsEl.getElementsByTagName('mergeCell').length));
-    }
-
-    const dimEl = doc.getElementsByTagName('dimension')[0];
-    if (dimEl) {
-      dimEl.setAttribute('ref', `A1:S${52 + extra}`);
-    }
-  }
-
-  // 3. Student Rows
-  const totalSlots = Math.max(baseCapacity, count);
-  for (let i = 0; i < totalSlots; i++) {
+  for (let i = 0; i < MAX_STUDENTS_PER_PAGE; i++) {
     const r = 14 + i;
     const cNo = getOrCreateCell(r, 'A', 3);
     const cName = getOrCreateCell(r, 'C', 1);
     const cId = getOrCreateCell(r, 'L', 5);
 
-    setCellNumber(cNo, i + 1, doc);
     if (i < count) {
-      setCellSharedString(cName, students[i].name, doc, getSharedStringIdx);
-      const numId = Number(students[i].id);
-      if (!isNaN(numId) && String(numId) === students[i].id) {
+      setCellNumber(cNo, startIndex + i, doc);
+      setCellSharedString(cName, pageStudents[i].name, doc, getSharedStringIdx);
+      const numId = Number(pageStudents[i].id);
+      if (!isNaN(numId) && String(numId) === pageStudents[i].id) {
         setCellNumber(cId, numId, doc);
       } else {
-        setCellSharedString(cId, students[i].id, doc, getSharedStringIdx);
+        setCellSharedString(cId, pageStudents[i].id, doc, getSharedStringIdx);
       }
     } else {
+      setCellNumber(cNo, startIndex + i, doc);
       setCellSharedString(cName, null, doc, getSharedStringIdx);
       setCellSharedString(cId, null, doc, getSharedStringIdx);
     }
   }
 
-  // 4. COUNTA formula in P11
-  const lastStudentRow = 13 + totalSlots;
-  setCellFormula(getOrCreateCell(11, 'P'), `COUNTA(C14:C${lastStudentRow})`, count, doc);
+  // 3. Total Hall Students Count in P11 (across all pages of this hall)
+  setCellNumber(getOrCreateCell(11, 'P'), meta.totalHallStudents, doc);
 
   return new XMLSerializer().serializeToString(doc);
 }
 
 function sanitizeSheetTabName(rawName, usedNames) {
-  // Excel sheet names max 31 chars, no \ / ? * [ ] :
   let clean = String(rawName || 'Sheet').replace(/[\/?*\[\]:]/g, '-').trim();
   if (!clean) clean = 'Sheet';
   if (clean.length > 31) clean = clean.substring(0, 31).trim();
@@ -1235,7 +1154,31 @@ function sanitizeSheetTabName(rawName, usedNames) {
   return candidate;
 }
 
+function expandTasksToPages(tasks) {
+  const expandedPages = [];
+  tasks.forEach(t => {
+    const totalHallStudents = t.students.length;
+    const totalPages = Math.ceil(totalHallStudents / MAX_STUDENTS_PER_PAGE);
+    for (let p = 0; p < totalPages; p++) {
+      const sliceStart = p * MAX_STUDENTS_PER_PAGE;
+      const pageStudents = t.students.slice(sliceStart, sliceStart + MAX_STUDENTS_PER_PAGE);
+      expandedPages.push({
+        dept: t.dept,
+        hallName: t.hallName,
+        students: pageStudents,
+        startIndex: sliceStart + 1,
+        totalHallStudents: totalHallStudents,
+        pageNum: p + 1,
+        totalPages: totalPages
+      });
+    }
+  });
+  return expandedPages;
+}
+
 async function buildMultiSheetWorkbook(tasks, baseMeta) {
+  const pageTasks = expandTasksToPages(tasks);
+
   const zip = await JSZip.loadAsync(templateArrayBuffer);
   const parser = new DOMParser();
   const serializer = new XMLSerializer();
@@ -1254,7 +1197,6 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
     ? await zip.file('xl/printerSettings/printerSettings1.bin').async('uint8array')
     : null;
 
-  // Shared strings setup
   const ssXmlStr = await zip.file('xl/sharedStrings.xml').async('string');
   const ssDoc = parser.parseFromString(ssXmlStr, 'application/xml');
   const ssNs = ssDoc.documentElement.namespaceURI;
@@ -1284,7 +1226,6 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
     return newIdx;
   }
 
-  // Parse workbook.xml, workbook.xml.rels, [Content_Types].xml
   const wbXmlStr = await zip.file('xl/workbook.xml').async('string');
   const wbDoc = parser.parseFromString(wbXmlStr, 'application/xml');
   const wbNs = wbDoc.documentElement.namespaceURI;
@@ -1298,7 +1239,6 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
   const ctDoc = parser.parseFromString(ctXmlStr, 'application/xml');
   const ctNs = ctDoc.documentElement.namespaceURI;
 
-  // Find max existing rId in workbook.xml.rels
   let maxRId = 0;
   Array.from(wbRelsDoc.getElementsByTagName('Relationship')).forEach(rel => {
     const idAttr = rel.getAttribute('Id') || '';
@@ -1306,7 +1246,6 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
     if (m) maxRId = Math.max(maxRId, parseInt(m[1], 10));
   });
 
-  // Clear existing <sheets> entries in workbook.xml & worksheet relationships in workbook.xml.rels
   const sheetsEl = wbDoc.getElementsByTagName('sheets')[0];
   while (sheetsEl.firstChild) sheetsEl.removeChild(sheetsEl.firstChild);
 
@@ -1317,7 +1256,6 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
     }
   });
 
-  // Remove old sheet1 override from [Content_Types].xml
   Array.from(ctDoc.getElementsByTagName('Override')).forEach(ov => {
     const pn = ov.getAttribute('PartName') || '';
     if (pn.startsWith('/xl/worksheets/sheet') || pn.startsWith('/xl/drawings/drawing')) {
@@ -1327,23 +1265,27 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
 
   const usedTabNames = new Set();
 
-  for (let i = 0; i < tasks.length; i++) {
+  for (let i = 0; i < pageTasks.length; i++) {
     const idx = i + 1;
-    const t = tasks[i];
-    const tabRaw = t.dept !== 'ALL' ? `${t.hallName} (${t.dept})` : t.hallName;
+    const pt = pageTasks[i];
+    const baseLabel = pt.dept !== 'ALL' ? `${pt.hallName} (${pt.dept})` : pt.hallName;
+    const tabRaw = pt.totalPages > 1 ? `${baseLabel} - P${pt.pageNum}` : baseLabel;
     const tabName = sanitizeSheetTabName(tabRaw, usedTabNames);
 
-    // 1. Build sheet{idx}.xml
     const filledSheetXml = populateSingleSheetXml(
       origSheetXml,
-      t.students,
-      { ...baseMeta, hallName: t.hallName },
+      pt.students,
+      {
+        ...baseMeta,
+        hallName: pt.hallName,
+        startIndex: pt.startIndex,
+        totalHallStudents: pt.totalHallStudents
+      },
       getSharedStringIdx,
       i === 0
     );
     zip.file(`xl/worksheets/sheet${idx}.xml`, filledSheetXml);
 
-    // 2. Clone drawing{idx}.xml and printerSettings{idx}.bin so logo & print layout appear on EVERY sheet
     if (origDrawingXml) {
       zip.file(`xl/drawings/drawing${idx}.xml`, origDrawingXml);
       const ovDraw = ctDoc.createElementNS(ctNs, 'Override');
@@ -1364,7 +1306,6 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
       zip.file(`xl/worksheets/_rels/sheet${idx}.xml.rels`, updatedRels);
     }
 
-    // 3. Register sheet in workbook.xml, workbook.xml.rels, and [Content_Types].xml
     const newRId = `rId${++maxRId}`;
     const sheetNode = wbDoc.createElementNS(wbNs, 'sheet');
     sheetNode.setAttribute('name', tabName);
@@ -1384,9 +1325,8 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
     ctDoc.documentElement.appendChild(ovSheet);
   }
 
-  // Update sst counts
   sstEl.setAttribute('uniqueCount', String(totalSiCount));
-  sstEl.setAttribute('count', String(totalSiCount + 20 * tasks.length));
+  sstEl.setAttribute('count', String(totalSiCount + 20 * pageTasks.length));
 
   zip.file('xl/sharedStrings.xml', serializer.serializeToString(ssDoc));
   zip.file('xl/workbook.xml', serializer.serializeToString(wbDoc));
