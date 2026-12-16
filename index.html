@@ -365,7 +365,7 @@
       <div class="dropzone" id="tplDropzone" onclick="document.getElementById('tplFileInput').click()">
         <input type="file" id="tplFileInput" accept=".xlsx">
         <div style="font-weight:700; color:var(--primary); font-size:0.98rem;">ارفع ملف الفورم (<span class="en">Attendance_Sheet.xlsx</span>)</div>
-        <div style="font-size:0.82rem; color:var(--muted); margin-top:4px;">يحافظ على اللوجو والتنسيق والـ Page Setup 100% في كل صفحة</div>
+        <div style="font-size:0.82rem; color:var(--muted); margin-top:4px;">يحافظ على اللوجو والتنسيق والـ Page Setup في كل صفحة</div>
       </div>
       <div class="file-list" id="tplFileStatus"></div>
     </div>
@@ -1010,8 +1010,8 @@ function recalcHalls() {
 }
 
 // =========================================================================
-// SINGLE-SHEET-PER-HALL MULTI-PAGE OOXML BUILDER
-// Keeps each hall inside ONE tab with Horizontal Page Breaks every 30 students
+// CLEAN SINGLE-SHEET-PER-HALL MULTI-PAGE OOXML BUILDER
+// Keeps each hall in ONE tab with schema-ordered Horizontal Page Breaks
 // =========================================================================
 
 function colLetterToNum(letters) {
@@ -1051,6 +1051,57 @@ function setCellNumber(cEl, numVal, doc) {
 
 function shiftCellRef(ref, rowOffset) {
   return ref.replace(/([A-Z]+)(\d+)/g, (m, col, r) => `${col}${parseInt(r, 10) + rowOffset}`);
+}
+
+function insertRowBreaksOrdered(doc, ns, rowBreakIndices) {
+  if (!rowBreakIndices || rowBreakIndices.length === 0) return;
+
+  let rbEl = doc.getElementsByTagName('rowBreaks')[0];
+  if (rbEl) {
+    while (rbEl.firstChild) rbEl.removeChild(rbEl.firstChild);
+  } else {
+    rbEl = doc.createElementNS(ns, 'rowBreaks');
+    const afterTags = [
+      'colBreaks',
+      'customProperties',
+      'cellWatches',
+      'ignoredErrors',
+      'smartTags',
+      'drawing',
+      'legacyDrawing',
+      'legacyDrawingHF',
+      'picture',
+      'oleObjects',
+      'controls',
+      'webPublishItems',
+      'tableParts',
+      'extLst'
+    ];
+    let refNode = null;
+    for (const tag of afterTags) {
+      const found = doc.getElementsByTagName(tag)[0];
+      if (found && found.parentNode === doc.documentElement) {
+        refNode = found;
+        break;
+      }
+    }
+    if (refNode) {
+      doc.documentElement.insertBefore(rbEl, refNode);
+    } else {
+      doc.documentElement.appendChild(rbEl);
+    }
+  }
+
+  rbEl.setAttribute('count', String(rowBreakIndices.length));
+  rbEl.setAttribute('manualBreakCount', String(rowBreakIndices.length));
+
+  rowBreakIndices.forEach(brkRow => {
+    const brk = doc.createElementNS(ns, 'brk');
+    brk.setAttribute('id', String(brkRow));
+    brk.setAttribute('max', '16383');
+    brk.setAttribute('man', '1');
+    rbEl.appendChild(brk);
+  });
 }
 
 function populateSingleHallMultiPageXml(origSheetXmlStr, hallStudents, meta, getSharedStringIdx, isFirstSheet) {
@@ -1197,24 +1248,7 @@ function populateSingleHallMultiPageXml(origSheetXmlStr, hallStudents, meta, get
     }
   }
 
-  if (rowBreakIndices.length > 0) {
-    let rbEl = doc.getElementsByTagName('rowBreaks')[0];
-    if (rbEl) {
-      while (rbEl.firstChild) rbEl.removeChild(rbEl.firstChild);
-    } else {
-      rbEl = doc.createElementNS(ns, 'rowBreaks');
-      doc.documentElement.appendChild(rbEl);
-    }
-    rbEl.setAttribute('count', String(rowBreakIndices.length));
-    rbEl.setAttribute('manualBreakCount', String(rowBreakIndices.length));
-    rowBreakIndices.forEach(brkRow => {
-      const brk = doc.createElementNS(ns, 'brk');
-      brk.setAttribute('id', String(brkRow));
-      brk.setAttribute('max', '16383');
-      brk.setAttribute('man', '1');
-      rbEl.appendChild(brk);
-    });
-  }
+  insertRowBreaksOrdered(doc, ns, rowBreakIndices);
 
   return new XMLSerializer().serializeToString(doc);
 }
