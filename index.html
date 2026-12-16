@@ -1050,9 +1050,13 @@ function setCellNumber(cEl, numVal, doc) {
   cEl.appendChild(vEl);
 }
 
-function populateSingleSheetXml(sheetXmlStr, pageStudents, meta, getSharedStringIdx, isFirstSheet) {
+function shiftCellRef(ref, rowOffset) {
+  return ref.replace(/([A-Z]+)(\d+)/g, (m, col, r) => `${col}${parseInt(r, 10) + rowOffset}`);
+}
+
+function populateSingleHallMultiPageXml(origSheetXmlStr, hallStudents, meta, getSharedStringIdx, isFirstSheet) {
   const parser = new DOMParser();
-  const doc = parser.parseFromString(sheetXmlStr, 'application/xml');
+  const doc = parser.parseFromString(origSheetXmlStr, 'application/xml');
   const ns = doc.documentElement.namespaceURI;
 
   const sheetViews = doc.getElementsByTagName('sheetView');
@@ -1065,74 +1069,165 @@ function populateSingleSheetXml(sheetXmlStr, pageStudents, meta, getSharedString
   }
 
   const sheetData = doc.getElementsByTagName('sheetData')[0];
-  const rowMap = new Map();
-  Array.from(sheetData.getElementsByTagName('row')).forEach(rowEl => {
-    const r = parseInt(rowEl.getAttribute('r'), 10);
-    rowMap.set(r, rowEl);
-  });
+  const origRows = Array.from(sheetData.getElementsByTagName('row'));
+  const maxOrigRow = origRows.reduce((m, r) => Math.max(m, parseInt(r.getAttribute('r'), 10)), 1);
+  const blockHeight = maxOrigRow; // عدد صفوف الصفحة الواحدة في الفورم
 
-  function getOrCreateCell(rowNum, colLetter, defaultStyle = null) {
-    const rowEl = rowMap.get(rowNum);
-    if (!rowEl) return null;
-    const targetRef = `${colLetter}${rowNum}`;
-    const targetColNum = colLetterToNum(colLetter);
-    const cells = Array.from(rowEl.getElementsByTagName('c'));
-    for (const c of cells) {
-      if (c.getAttribute('r') === targetRef) return c;
-    }
-    const newC = doc.createElementNS(ns, 'c');
-    newC.setAttribute('r', targetRef);
-    if (defaultStyle !== null) newC.setAttribute('s', String(defaultStyle));
-    let inserted = false;
-    for (const c of cells) {
-      const cInfo = parseCellRef(c.getAttribute('r'));
-      if (cInfo.colNum > targetColNum) {
-        rowEl.insertBefore(newC, c);
-        inserted = true;
-        break;
+  // حفظ نسخة من الخلايا المدمجة الأصلية قبل التكرار
+  const mergeCellsEl = doc.getElementsByTagName('mergeCells')[0];
+  const origMergeRefs = mergeCellsEl
+    ? Array.from(mergeCellsEl.getElementsByTagName('mergeCell')).map(mc => mc.getAttribute('ref'))
+    : [];
+
+  const totalHallStudents = hallStudents.length;
+  const totalPages = Math.max(1, Math.ceil(totalHallStudents / MAX_STUDENTS_PER_PAGE));
+
+  // حفظ نسخة من صفوف الصفحة الأولى قبل التعديل
+  const templateRowClones = origRows.map(r => r.cloneNode(true));
+
+  // تفريغ sheetData لإعادة البناء بالصفحات المتتالية
+  while (sheetData.firstChild) sheetData.removeChild(sheetData.firstChild);
+
+  const rowBreakIndices = [];
+
+  for (let p = 0; p < totalPages; p++) {
+    const rowOffset = p * blockHeight;
+    const sliceStart = p * MAX_STUDENTS_PER_PAGE;
+    const pageStudents = hallStudents.slice(sliceStart, sliceStart + MAX_STUDENTS_PER_PAGE);
+    const startIndex = sliceStart + 1;
+
+    const rowMap = new Map();
+
+    // نسخ صفوف الصفحة الحالية مع إزاحة رقم الصف والخلايا
+    templateRowClones.forEach(origRowClone => {
+      const rClone = origRowClone.cloneNode(true);
+      const oldR = parseInt(rClone.getAttribute('r'), 10);
+      const newR = oldR + rowOffset;
+      rClone.setAttribute('r', String(newR));
+
+      Array.from(rClone.getElementsByTagName('c')).forEach(c => {
+        const oldRef = c.getAttribute('r');
+        c.setAttribute('r', shiftCellRef(oldRef, rowOffset));
+      });
+
+      sheetData.appendChild(rClone);
+      rowMap.set(oldR, rClone);
+    });
+
+    function getOrCreateCell(origRowNum, colLetter, defaultStyle = null) {
+      const rowEl = rowMap.get(origRowNum);
+      if (!rowEl) return null;
+      const targetRowNum = origRowNum + rowOffset;
+      const targetRef = `${colLetter}${targetRowNum}`;
+      const targetColNum = colLetterToNum(colLetter);
+      const cells = Array.from(rowEl.getElementsByTagName('c'));
+      for (const c of cells) {
+        if (c.getAttribute('r') === targetRef) return c;
       }
+      const newC = doc.createElementNS(ns, 'c');
+      newC.setAttribute('r', targetRef);
+      if (defaultStyle !== null) newC.setAttribute('s', String(defaultStyle));
+      let inserted = false;
+      for (const c of cells) {
+        const cInfo = parseCellRef(c.getAttribute('r'));
+        if (cInfo.colNum > targetColNum) {
+          rowEl.insertBefore(newC, c);
+          inserted = true;
+          break;
+        }
+      }
+      if (!inserted) rowEl.appendChild(newC);
+      return newC;
     }
-    if (!inserted) rowEl.appendChild(newC);
-    return newC;
-  }
 
-  // 1. Header Metadata
-  if (meta.examHeader) setCellSharedString(getOrCreateCell(5, 'A'), meta.examHeader, doc, getSharedStringIdx);
-  setCellSharedString(getOrCreateCell(8, 'D'), meta.courseName, doc, getSharedStringIdx);
-  setCellSharedString(getOrCreateCell(9, 'D'), meta.courseCode, doc, getSharedStringIdx);
-  setCellSharedString(getOrCreateCell(9, 'P'), meta.level, doc, getSharedStringIdx);
-  setCellSharedString(getOrCreateCell(10, 'D'), meta.date, doc, getSharedStringIdx);
-  setCellSharedString(getOrCreateCell(10, 'P'), meta.period, doc, getSharedStringIdx);
-  setCellSharedString(getOrCreateCell(11, 'D'), meta.hallName, doc, getSharedStringIdx);
+    // 1. تعبئة بيانات الهيدر لكل صفحة
+    if (meta.examHeader) setCellSharedString(getOrCreateCell(5, 'A'), meta.examHeader, doc, getSharedStringIdx);
+    setCellSharedString(getOrCreateCell(8, 'D'), meta.courseName, doc, getSharedStringIdx);
+    setCellSharedString(getOrCreateCell(9, 'D'), meta.courseCode, doc, getSharedStringIdx);
+    setCellSharedString(getOrCreateCell(9, 'P'), meta.level, doc, getSharedStringIdx);
+    setCellSharedString(getOrCreateCell(10, 'D'), meta.date, doc, getSharedStringIdx);
+    setCellSharedString(getOrCreateCell(10, 'P'), meta.period, doc, getSharedStringIdx);
+    setCellSharedString(getOrCreateCell(11, 'D'), meta.hallName, doc, getSharedStringIdx);
 
-  // 2. Fixed 30 Student Rows per sheet with continuous serial index (startIndex + i)
-  const count = pageStudents.length;
-  const startIndex = meta.startIndex || 1;
+    // 2. تعبئة الـ 30 طالب (مع استكمال الترقيم المسلسل)
+    const count = pageStudents.length;
+    for (let i = 0; i < MAX_STUDENTS_PER_PAGE; i++) {
+      const r = 14 + i;
+      const cNo = getOrCreateCell(r, 'A', 3);
+      const cName = getOrCreateCell(r, 'C', 1);
+      const cId = getOrCreateCell(r, 'L', 5);
 
-  for (let i = 0; i < MAX_STUDENTS_PER_PAGE; i++) {
-    const r = 14 + i;
-    const cNo = getOrCreateCell(r, 'A', 3);
-    const cName = getOrCreateCell(r, 'C', 1);
-    const cId = getOrCreateCell(r, 'L', 5);
-
-    if (i < count) {
-      setCellNumber(cNo, startIndex + i, doc);
-      setCellSharedString(cName, pageStudents[i].name, doc, getSharedStringIdx);
-      const numId = Number(pageStudents[i].id);
-      if (!isNaN(numId) && String(numId) === pageStudents[i].id) {
-        setCellNumber(cId, numId, doc);
+      if (i < count) {
+        setCellNumber(cNo, startIndex + i, doc);
+        setCellSharedString(cName, pageStudents[i].name, doc, getSharedStringIdx);
+        const numId = Number(pageStudents[i].id);
+        if (!isNaN(numId) && String(numId) === pageStudents[i].id) {
+          setCellNumber(cId, numId, doc);
+        } else {
+          setCellSharedString(cId, pageStudents[i].id, doc, getSharedStringIdx);
+        }
       } else {
-        setCellSharedString(cId, pageStudents[i].id, doc, getSharedStringIdx);
+        setCellNumber(cNo, startIndex + i, doc);
+        setCellSharedString(cName, null, doc, getSharedStringIdx);
+        setCellSharedString(cId, null, doc, getSharedStringIdx);
       }
-    } else {
-      setCellNumber(cNo, startIndex + i, doc);
-      setCellSharedString(cName, null, doc, getSharedStringIdx);
-      setCellSharedString(cId, null, doc, getSharedStringIdx);
+    }
+
+    // 3. إجمالي طلاب القاعة بالكامل في P11
+    setCellNumber(getOrCreateCell(11, 'P'), totalHallStudents, doc);
+
+    // إضافة فاصل صفحة بعد كل صفحة ماعدا الأخيرة
+    if (p < totalPages - 1) {
+      rowBreakIndices.push((p + 1) * blockHeight);
     }
   }
 
-  // 3. Total Hall Students Count in P11 (across all pages of this hall)
-  setCellNumber(getOrCreateCell(11, 'P'), meta.totalHallStudents, doc);
+  // نسخ الخلايا المدمجة (Merged Cells) لباقي الصفحات
+  if (mergeCellsEl && origMergeRefs.length > 0 && totalPages > 1) {
+    while (mergeCellsEl.firstChild) mergeCellsEl.removeChild(mergeCellsEl.firstChild);
+    for (let p = 0; p < totalPages; p++) {
+      const rowOffset = p * blockHeight;
+      origMergeRefs.forEach(ref => {
+        const mc = doc.createElementNS(ns, 'mergeCell');
+        mc.setAttribute('ref', shiftCellRef(ref, rowOffset));
+        mergeCellsEl.appendChild(mc);
+      });
+    }
+    mergeCellsEl.setAttribute('count', String(origMergeRefs.length * totalPages));
+  }
+
+  // تحديث أبعاد الشيت (dimension)
+  const dimEl = doc.getElementsByTagName('dimension')[0];
+  if (dimEl) {
+    const oldDim = dimEl.getAttribute('ref') || '';
+    const m = oldDim.match(/^([A-Z]+\d+:)?([A-Z]+)(\d+)$/);
+    if (m) {
+      const startPart = m[1] || 'A1:';
+      const endCol = m[2];
+      const newEndRow = totalPages * blockHeight;
+      dimEl.setAttribute('ref', `${startPart}${endCol}${newEndRow}`);
+    }
+  }
+
+  // إضافة فواصل الصفحات الأفقية (Horizontal Page Breaks) للطباعة
+  if (rowBreakIndices.length > 0) {
+    let rbEl = doc.getElementsByTagName('rowBreaks')[0];
+    if (rbEl) {
+      while (rbEl.firstChild) rbEl.removeChild(rbEl.firstChild);
+    } else {
+      rbEl = doc.createElementNS(ns, 'rowBreaks');
+      doc.documentElement.appendChild(rbEl);
+    }
+    rbEl.setAttribute('count', String(rowBreakIndices.length));
+    rbEl.setAttribute('manualBreakCount', String(rowBreakIndices.length));
+    rowBreakIndices.forEach(brkRow => {
+      const brk = doc.createElementNS(ns, 'brk');
+      brk.setAttribute('id', String(brkRow));
+      brk.setAttribute('max', '16383');
+      brk.setAttribute('man', '1');
+      rbEl.appendChild(brk);
+    });
+  }
 
   return new XMLSerializer().serializeToString(doc);
 }
@@ -1154,31 +1249,7 @@ function sanitizeSheetTabName(rawName, usedNames) {
   return candidate;
 }
 
-function expandTasksToPages(tasks) {
-  const expandedPages = [];
-  tasks.forEach(t => {
-    const totalHallStudents = t.students.length;
-    const totalPages = Math.ceil(totalHallStudents / MAX_STUDENTS_PER_PAGE);
-    for (let p = 0; p < totalPages; p++) {
-      const sliceStart = p * MAX_STUDENTS_PER_PAGE;
-      const pageStudents = t.students.slice(sliceStart, sliceStart + MAX_STUDENTS_PER_PAGE);
-      expandedPages.push({
-        dept: t.dept,
-        hallName: t.hallName,
-        students: pageStudents,
-        startIndex: sliceStart + 1,
-        totalHallStudents: totalHallStudents,
-        pageNum: p + 1,
-        totalPages: totalPages
-      });
-    }
-  });
-  return expandedPages;
-}
-
 async function buildMultiSheetWorkbook(tasks, baseMeta) {
-  const pageTasks = expandTasksToPages(tasks);
-
   const zip = await JSZip.loadAsync(templateArrayBuffer);
   const parser = new DOMParser();
   const serializer = new XMLSerializer();
@@ -1265,21 +1336,18 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
 
   const usedTabNames = new Set();
 
-  for (let i = 0; i < pageTasks.length; i++) {
+  for (let i = 0; i < tasks.length; i++) {
     const idx = i + 1;
-    const pt = pageTasks[i];
-    const baseLabel = pt.dept !== 'ALL' ? `${pt.hallName} (${pt.dept})` : pt.hallName;
-    const tabRaw = pt.totalPages > 1 ? `${baseLabel} - P${pt.pageNum}` : baseLabel;
+    const t = tasks[i];
+    const tabRaw = t.dept !== 'ALL' ? `${t.hallName} (${t.dept})` : t.hallName;
     const tabName = sanitizeSheetTabName(tabRaw, usedTabNames);
 
-    const filledSheetXml = populateSingleSheetXml(
+    const filledSheetXml = populateSingleHallMultiPageXml(
       origSheetXml,
-      pt.students,
+      t.students,
       {
         ...baseMeta,
-        hallName: pt.hallName,
-        startIndex: pt.startIndex,
-        totalHallStudents: pt.totalHallStudents
+        hallName: t.hallName
       },
       getSharedStringIdx,
       i === 0
@@ -1326,7 +1394,7 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
   }
 
   sstEl.setAttribute('uniqueCount', String(totalSiCount));
-  sstEl.setAttribute('count', String(totalSiCount + 20 * pageTasks.length));
+  sstEl.setAttribute('count', String(totalSiCount + 20 * tasks.length));
 
   zip.file('xl/sharedStrings.xml', serializer.serializeToString(ssDoc));
   zip.file('xl/workbook.xml', serializer.serializeToString(wbDoc));
@@ -1343,76 +1411,3 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
     compression: 'DEFLATE'
   });
 }
-
-function getBaseMeta() {
-  const courseObj = allCoursesData[selectedCourseKey];
-  return {
-    examHeader: document.getElementById('examHeaderInput').value.trim(),
-    courseName: courseObj.name,
-    courseCode: courseObj.code,
-    level: document.getElementById('levelInput').value.trim(),
-    date: document.getElementById('dateInput').value.trim(),
-    period: document.getElementById('periodInput').value.trim()
-  };
-}
-
-async function downloadSingleHallRow(btn) {
-  if (!templateArrayBuffer) {
-    alert('من فضلك ارفع ملف الفورم الرسمي في الخطوة رقم 2 أولاً.');
-    return;
-  }
-  if (!selectedCourseKey || !allCoursesData[selectedCourseKey] || !currentStudents.length) {
-    alert('من فضلك ارفع ملفات الطلاب واختر المقرر أولاً.');
-    return;
-  }
-
-  const tr = btn.closest('tr');
-  const { results } = computeAllHallsAssignment();
-  const matchRes = results.find(r => r.tr === tr);
-  if (!matchRes || matchRes.students.length === 0) {
-    alert('هذه القاعة لا تحتوي على أي طلاب حالياً.');
-    return;
-  }
-
-  const baseMeta = getBaseMeta();
-  const safeCourse = (baseMeta.courseCode || baseMeta.courseName || 'Course').replace(/[\/:*?"<>|]/g, '_');
-  const safeHall = matchRes.hallName.replace(/[\/:*?"<>|]/g, '_');
-  const deptPrefix = matchRes.dept !== 'ALL' ? `${matchRes.dept}_` : '';
-
-  const buf = await buildMultiSheetWorkbook([matchRes], baseMeta);
-  saveAs(
-    new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
-    `Attendance_${safeCourse}_${deptPrefix}${safeHall}.xlsx`
-  );
-}
-
-async function generateUnifiedWorkbook() {
-  if (!templateArrayBuffer) {
-    alert('من فضلك ارفع ملف الفورم الرسمي (Attendance_Sheet.xlsx) في الخطوة رقم 2 أولاً.');
-    return;
-  }
-  if (!selectedCourseKey || !allCoursesData[selectedCourseKey] || !currentStudents.length) {
-    alert('من فضلك ارفع ملفات الطلاب واختر المقرر أولاً.');
-    return;
-  }
-
-  const { results } = computeAllHallsAssignment();
-  const tasks = results.filter(r => r.students.length > 0);
-
-  if (!tasks.length) {
-    alert('لا يوجد أي طلاب مطابقين للقاعات المدخلة.');
-    return;
-  }
-
-  const baseMeta = getBaseMeta();
-  const safeCourse = (baseMeta.courseCode || baseMeta.courseName || 'Course').replace(/[\/:*?"<>|]/g, '_');
-  const buf = await buildMultiSheetWorkbook(tasks, baseMeta);
-
-  saveAs(
-    new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
-    `Attendance_${safeCourse}_All_Halls.xlsx`
-  );
-}
-</script>
-</body>
-</html>
