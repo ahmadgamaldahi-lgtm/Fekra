@@ -431,7 +431,7 @@
     </div>
 
     <p style="font-size:0.86rem; color:var(--muted); margin-top:0;">
-      كل قاعة في <strong>شيت واحدة متواصلة</strong> بدون أي صفوف فاضية زيادة، وجداول التوقيعات والتقفيل في <strong>النهاية فقط</strong> تحت آخر طالب، مع فاصل صفحات أفقي (<span class="en">Page Break</span>) كل <strong>30 طالباً</strong>.
+      كل قاعة في <strong>شيت واحدة متواصلة</strong> بدون أي صفوف فاضية زيادة، وجداول التوقيعات والتقفيل في <strong>النهاية فقط</strong> تحت آخر طالب، ومضبوطة للطباعة في <strong>صفحة واحدة فقط</strong>.
     </p>
 
     <table id="hallsTable">
@@ -988,9 +988,7 @@ function recalcHalls() {
       statusTd.innerHTML = '<span style="color:#B45309; font-size:0.82rem;">⚠ تكرار طلاب</span>';
     } else {
       const modeTag = res.mode === 'remaining' ? 'باقي الطلاب' : (res.mode === 'all' ? 'الكل' : 'نطاق');
-      const pagesCount = Math.ceil(res.students.length / MAX_STUDENTS_PER_PAGE);
-      const pagesBadge = pagesCount > 1 ? ` · ${pagesCount} صفحات` : '';
-      statusTd.innerHTML = `<span style="color:var(--success); font-size:0.82rem;">✓ ${modeTag} (${res.students.length}${pagesBadge})</span>`;
+      statusTd.innerHTML = `<span style="color:var(--success); font-size:0.82rem;">✓ ${modeTag} (${res.students.length} · صفحة واحدة)</span>`;
     }
   });
 
@@ -1012,11 +1010,10 @@ function recalcHalls() {
 }
 
 // =========================================================================
-// CONTINUOUS SINGLE-TABLE-PER-HALL OOXML BUILDER
+// CONTINUOUS SINGLE-PAGE OOXML BUILDER
 // - Continuous student rows (1..N) with NO empty trailing rows
 // - Header once at top; footer/signatures ONCE at very end under last student
-// - Horizontal Page Break every 30 students + fitToWidth=1, fitToHeight=0
-// - Narrow top/bottom margins (0.25) so all 30 students fit on Page 1
+// - Fit ENTIRE hall onto 1 printed page (fitToWidth=1, fitToHeight=1)
 // =========================================================================
 
 function colLetterToNum(letters) {
@@ -1073,57 +1070,6 @@ function serializeXmlClean(doc) {
   return xmlOut;
 }
 
-function insertRowBreaksOrdered(doc, ns, rowBreakIndices) {
-  if (!rowBreakIndices || rowBreakIndices.length === 0) return;
-
-  let rbEl = doc.getElementsByTagName('rowBreaks')[0];
-  if (rbEl) {
-    while (rbEl.firstChild) rbEl.removeChild(rbEl.firstChild);
-  } else {
-    rbEl = doc.createElementNS(ns, 'rowBreaks');
-    const afterTags = [
-      'colBreaks',
-      'customProperties',
-      'cellWatches',
-      'ignoredErrors',
-      'smartTags',
-      'drawing',
-      'legacyDrawing',
-      'legacyDrawingHF',
-      'picture',
-      'oleObjects',
-      'controls',
-      'webPublishItems',
-      'tableParts',
-      'extLst'
-    ];
-    let refNode = null;
-    for (const tag of afterTags) {
-      const found = doc.getElementsByTagName(tag)[0];
-      if (found && found.parentNode === doc.documentElement) {
-        refNode = found;
-        break;
-      }
-    }
-    if (refNode) {
-      doc.documentElement.insertBefore(rbEl, refNode);
-    } else {
-      doc.documentElement.appendChild(rbEl);
-    }
-  }
-
-  rbEl.setAttribute('count', String(rowBreakIndices.length));
-  rbEl.setAttribute('manualBreakCount', String(rowBreakIndices.length));
-
-  rowBreakIndices.forEach(brkRow => {
-    const brk = doc.createElementNS(ns, 'brk');
-    brk.setAttribute('id', String(brkRow));
-    brk.setAttribute('max', '16383');
-    brk.setAttribute('man', '1');
-    rbEl.appendChild(brk);
-  });
-}
-
 function configurePrintSetup(doc, ns) {
   const sheetPr = doc.getElementsByTagName('sheetPr')[0];
   if (sheetPr) {
@@ -1137,7 +1083,7 @@ function configurePrintSetup(doc, ns) {
   const pageSetup = doc.getElementsByTagName('pageSetup')[0];
   if (pageSetup) {
     pageSetup.setAttribute('fitToWidth', '1');
-    pageSetup.setAttribute('fitToHeight', '0');
+    pageSetup.setAttribute('fitToHeight', '1');
   }
   const pageMargins = doc.getElementsByTagName('pageMargins')[0];
   if (pageMargins) {
@@ -1145,6 +1091,11 @@ function configurePrintSetup(doc, ns) {
     pageMargins.setAttribute('bottom', '0.25');
     pageMargins.setAttribute('header', '0.1');
     pageMargins.setAttribute('footer', '0.1');
+  }
+  // Remove any manual rowBreaks so Excel keeps everything on one page
+  const rbEl = doc.getElementsByTagName('rowBreaks')[0];
+  if (rbEl && rbEl.parentNode) {
+    rbEl.parentNode.removeChild(rbEl);
   }
 }
 
@@ -1255,7 +1206,6 @@ function populateSingleHallContinuousXml(origSheetXmlStr, hallStudents, meta, ge
 
   // 2. Append EXACTLY totalHallStudents rows (NO empty trailing rows!)
   const newMerges = [...headerMerges];
-  const rowBreakIndices = [];
 
   for (let i = 0; i < totalHallStudents; i++) {
     const rNum = FIRST_STUDENT_ROW + i;
@@ -1284,11 +1234,6 @@ function populateSingleHallContinuousXml(origSheetXmlStr, hallStudents, meta, ge
     sampleStudentMerges.forEach(sm => {
       newMerges.push(`${sm.startCol}${rNum}:${sm.endCol}${rNum}`);
     });
-
-    // Horizontal page break after every 30 students (if more students follow)
-    if ((i + 1) % MAX_STUDENTS_PER_PAGE === 0 && (i + 1) < totalHallStudents) {
-      rowBreakIndices.push(rNum);
-    }
   }
 
   // 3. Append Footer / Signatures / Attendance Summary ONCE directly under last student
@@ -1334,8 +1279,6 @@ function populateSingleHallContinuousXml(origSheetXmlStr, hallStudents, meta, ge
       dimEl.setAttribute('ref', `${startPart}${endCol}${maxNewRow}`);
     }
   }
-
-  insertRowBreaksOrdered(doc, ns, rowBreakIndices);
 
   return serializeXmlClean(doc);
 }
