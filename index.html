@@ -1011,7 +1011,7 @@ function recalcHalls() {
 
 // =========================================================================
 // CLEAN SINGLE-SHEET-PER-HALL MULTI-PAGE OOXML BUILDER
-// Keeps each hall in ONE tab with schema-ordered Horizontal Page Breaks
+// Ensures clean XML header (no BOM) & schema-ordered Horizontal Page Breaks
 // =========================================================================
 
 function colLetterToNum(letters) {
@@ -1051,6 +1051,14 @@ function setCellNumber(cEl, numVal, doc) {
 
 function shiftCellRef(ref, rowOffset) {
   return ref.replace(/([A-Z]+)(\d+)/g, (m, col, r) => `${col}${parseInt(r, 10) + rowOffset}`);
+}
+
+function serializeXmlClean(doc) {
+  let xmlOut = new XMLSerializer().serializeToString(doc).replace(/^\uFEFF/, '');
+  if (!xmlOut.startsWith('<?xml')) {
+    xmlOut = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' + xmlOut;
+  }
+  return xmlOut;
 }
 
 function insertRowBreaksOrdered(doc, ns, rowBreakIndices) {
@@ -1106,7 +1114,8 @@ function insertRowBreaksOrdered(doc, ns, rowBreakIndices) {
 
 function populateSingleHallMultiPageXml(origSheetXmlStr, hallStudents, meta, getSharedStringIdx, isFirstSheet) {
   const parser = new DOMParser();
-  const doc = parser.parseFromString(origSheetXmlStr, 'application/xml');
+  const cleanSrc = String(origSheetXmlStr || '').replace(/^\uFEFF/, '');
+  const doc = parser.parseFromString(cleanSrc, 'application/xml');
   const ns = doc.documentElement.namespaceURI;
 
   const sheetViews = doc.getElementsByTagName('sheetView');
@@ -1250,7 +1259,7 @@ function populateSingleHallMultiPageXml(origSheetXmlStr, hallStudents, meta, get
 
   insertRowBreaksOrdered(doc, ns, rowBreakIndices);
 
-  return new XMLSerializer().serializeToString(doc);
+  return serializeXmlClean(doc);
 }
 
 function sanitizeSheetTabName(rawName, usedNames) {
@@ -1273,7 +1282,6 @@ function sanitizeSheetTabName(rawName, usedNames) {
 async function buildMultiSheetWorkbook(tasks, baseMeta) {
   const zip = await JSZip.loadAsync(templateArrayBuffer);
   const parser = new DOMParser();
-  const serializer = new XMLSerializer();
 
   const origSheetXml = await zip.file('xl/worksheets/sheet1.xml').async('string');
   const origSheetRels = zip.file('xl/worksheets/_rels/sheet1.xml.rels')
@@ -1289,7 +1297,7 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
     ? await zip.file('xl/printerSettings/printerSettings1.bin').async('uint8array')
     : null;
 
-  const ssXmlStr = await zip.file('xl/sharedStrings.xml').async('string');
+  const ssXmlStr = (await zip.file('xl/sharedStrings.xml').async('string')).replace(/^\uFEFF/, '');
   const ssDoc = parser.parseFromString(ssXmlStr, 'application/xml');
   const ssNs = ssDoc.documentElement.namespaceURI;
   const sstEl = ssDoc.getElementsByTagName('sst')[0];
@@ -1318,16 +1326,16 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
     return newIdx;
   }
 
-  const wbXmlStr = await zip.file('xl/workbook.xml').async('string');
+  const wbXmlStr = (await zip.file('xl/workbook.xml').async('string')).replace(/^\uFEFF/, '');
   const wbDoc = parser.parseFromString(wbXmlStr, 'application/xml');
   const wbNs = wbDoc.documentElement.namespaceURI;
   const rNs = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 
-  const wbRelsStr = await zip.file('xl/_rels/workbook.xml.rels').async('string');
+  const wbRelsStr = (await zip.file('xl/_rels/workbook.xml.rels').async('string')).replace(/^\uFEFF/, '');
   const wbRelsDoc = parser.parseFromString(wbRelsStr, 'application/xml');
   const relsNs = wbRelsDoc.documentElement.namespaceURI;
 
-  const ctXmlStr = await zip.file('[Content_Types].xml').async('string');
+  const ctXmlStr = (await zip.file('[Content_Types].xml').async('string')).replace(/^\uFEFF/, '');
   const ctDoc = parser.parseFromString(ctXmlStr, 'application/xml');
   const ctNs = ctDoc.documentElement.namespaceURI;
 
@@ -1417,10 +1425,10 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
   sstEl.setAttribute('uniqueCount', String(totalSiCount));
   sstEl.setAttribute('count', String(totalSiCount + 20 * tasks.length));
 
-  zip.file('xl/sharedStrings.xml', serializer.serializeToString(ssDoc));
-  zip.file('xl/workbook.xml', serializer.serializeToString(wbDoc));
-  zip.file('xl/_rels/workbook.xml.rels', serializer.serializeToString(wbRelsDoc));
-  zip.file('[Content_Types].xml', serializer.serializeToString(ctDoc));
+  zip.file('xl/sharedStrings.xml', serializeXmlClean(ssDoc));
+  zip.file('xl/workbook.xml', serializeXmlClean(wbDoc));
+  zip.file('xl/_rels/workbook.xml.rels', serializeXmlClean(wbRelsDoc));
+  zip.file('[Content_Types].xml', serializeXmlClean(ctDoc));
 
   if (zip.file('xl/calcChain.xml')) {
     zip.remove('xl/calcChain.xml');
