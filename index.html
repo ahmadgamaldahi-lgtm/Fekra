@@ -431,7 +431,7 @@
     </div>
 
     <p style="font-size:0.86rem; color:var(--muted); margin-top:0;">
-      كل صفحة تستوعب <strong>30 طالباً كحد أقصى</strong>؛ وإذا زاد عدد طلاب القاعة عن 30 طالب يتم فتح صفحة جديدة تلقائياً بنفس الفورم واللوجو مع استكمال الترقيم المسلسل من 31 وإظهار إجمالي طلاب القاعة في الهيدر.
+      كل صفحة تستوعب <strong>30 طالباً كحد أقصى</strong>؛ وإذا زاد عدد طلاب القاعة عن 30 طالب يتم إضافة صفحة جديدة <strong>داخل نفس الشيت</strong> بفاصل صفحات (<span class="en">Page Break</span>) مع استكمال الترقيم المسلسل من 31 وإظهار إجمالي طلاب القاعة في الهيدر.
     </p>
 
     <table id="hallsTable">
@@ -1010,9 +1010,8 @@ function recalcHalls() {
 }
 
 // =========================================================================
-// MULTI-SHEET NATIVE OOXML BUILDER (Fixed 30 students per sheet; overflows
-// automatically onto new sheets with continuous serial numbering & total
-// hall count in P11)
+// SINGLE-SHEET-PER-HALL MULTI-PAGE OOXML BUILDER
+// Keeps each hall inside ONE tab with Horizontal Page Breaks every 30 students
 // =========================================================================
 
 function colLetterToNum(letters) {
@@ -1071,9 +1070,8 @@ function populateSingleHallMultiPageXml(origSheetXmlStr, hallStudents, meta, get
   const sheetData = doc.getElementsByTagName('sheetData')[0];
   const origRows = Array.from(sheetData.getElementsByTagName('row'));
   const maxOrigRow = origRows.reduce((m, r) => Math.max(m, parseInt(r.getAttribute('r'), 10)), 1);
-  const blockHeight = maxOrigRow; // عدد صفوف الصفحة الواحدة في الفورم
+  const blockHeight = maxOrigRow;
 
-  // حفظ نسخة من الخلايا المدمجة الأصلية قبل التكرار
   const mergeCellsEl = doc.getElementsByTagName('mergeCells')[0];
   const origMergeRefs = mergeCellsEl
     ? Array.from(mergeCellsEl.getElementsByTagName('mergeCell')).map(mc => mc.getAttribute('ref'))
@@ -1082,10 +1080,7 @@ function populateSingleHallMultiPageXml(origSheetXmlStr, hallStudents, meta, get
   const totalHallStudents = hallStudents.length;
   const totalPages = Math.max(1, Math.ceil(totalHallStudents / MAX_STUDENTS_PER_PAGE));
 
-  // حفظ نسخة من صفوف الصفحة الأولى قبل التعديل
   const templateRowClones = origRows.map(r => r.cloneNode(true));
-
-  // تفريغ sheetData لإعادة البناء بالصفحات المتتالية
   while (sheetData.firstChild) sheetData.removeChild(sheetData.firstChild);
 
   const rowBreakIndices = [];
@@ -1098,7 +1093,6 @@ function populateSingleHallMultiPageXml(origSheetXmlStr, hallStudents, meta, get
 
     const rowMap = new Map();
 
-    // نسخ صفوف الصفحة الحالية مع إزاحة رقم الصف والخلايا
     templateRowClones.forEach(origRowClone => {
       const rClone = origRowClone.cloneNode(true);
       const oldR = parseInt(rClone.getAttribute('r'), 10);
@@ -1140,7 +1134,6 @@ function populateSingleHallMultiPageXml(origSheetXmlStr, hallStudents, meta, get
       return newC;
     }
 
-    // 1. تعبئة بيانات الهيدر لكل صفحة
     if (meta.examHeader) setCellSharedString(getOrCreateCell(5, 'A'), meta.examHeader, doc, getSharedStringIdx);
     setCellSharedString(getOrCreateCell(8, 'D'), meta.courseName, doc, getSharedStringIdx);
     setCellSharedString(getOrCreateCell(9, 'D'), meta.courseCode, doc, getSharedStringIdx);
@@ -1149,7 +1142,6 @@ function populateSingleHallMultiPageXml(origSheetXmlStr, hallStudents, meta, get
     setCellSharedString(getOrCreateCell(10, 'P'), meta.period, doc, getSharedStringIdx);
     setCellSharedString(getOrCreateCell(11, 'D'), meta.hallName, doc, getSharedStringIdx);
 
-    // 2. تعبئة الـ 30 طالب (مع استكمال الترقيم المسلسل)
     const count = pageStudents.length;
     for (let i = 0; i < MAX_STUDENTS_PER_PAGE; i++) {
       const r = 14 + i;
@@ -1173,16 +1165,13 @@ function populateSingleHallMultiPageXml(origSheetXmlStr, hallStudents, meta, get
       }
     }
 
-    // 3. إجمالي طلاب القاعة بالكامل في P11
     setCellNumber(getOrCreateCell(11, 'P'), totalHallStudents, doc);
 
-    // إضافة فاصل صفحة بعد كل صفحة ماعدا الأخيرة
     if (p < totalPages - 1) {
       rowBreakIndices.push((p + 1) * blockHeight);
     }
   }
 
-  // نسخ الخلايا المدمجة (Merged Cells) لباقي الصفحات
   if (mergeCellsEl && origMergeRefs.length > 0 && totalPages > 1) {
     while (mergeCellsEl.firstChild) mergeCellsEl.removeChild(mergeCellsEl.firstChild);
     for (let p = 0; p < totalPages; p++) {
@@ -1196,7 +1185,6 @@ function populateSingleHallMultiPageXml(origSheetXmlStr, hallStudents, meta, get
     mergeCellsEl.setAttribute('count', String(origMergeRefs.length * totalPages));
   }
 
-  // تحديث أبعاد الشيت (dimension)
   const dimEl = doc.getElementsByTagName('dimension')[0];
   if (dimEl) {
     const oldDim = dimEl.getAttribute('ref') || '';
@@ -1209,7 +1197,6 @@ function populateSingleHallMultiPageXml(origSheetXmlStr, hallStudents, meta, get
     }
   }
 
-  // إضافة فواصل الصفحات الأفقية (Horizontal Page Breaks) للطباعة
   if (rowBreakIndices.length > 0) {
     let rbEl = doc.getElementsByTagName('rowBreaks')[0];
     if (rbEl) {
@@ -1411,3 +1398,76 @@ async function buildMultiSheetWorkbook(tasks, baseMeta) {
     compression: 'DEFLATE'
   });
 }
+
+function getBaseMeta() {
+  const courseObj = allCoursesData[selectedCourseKey];
+  return {
+    examHeader: document.getElementById('examHeaderInput').value.trim(),
+    courseName: courseObj.name,
+    courseCode: courseObj.code,
+    level: document.getElementById('levelInput').value.trim(),
+    date: document.getElementById('dateInput').value.trim(),
+    period: document.getElementById('periodInput').value.trim()
+  };
+}
+
+async function downloadSingleHallRow(btn) {
+  if (!templateArrayBuffer) {
+    alert('من فضلك ارفع ملف الفورم الرسمي في الخطوة رقم 2 أولاً.');
+    return;
+  }
+  if (!selectedCourseKey || !allCoursesData[selectedCourseKey] || !currentStudents.length) {
+    alert('من فضلك ارفع ملفات الطلاب واختر المقرر أولاً.');
+    return;
+  }
+
+  const tr = btn.closest('tr');
+  const { results } = computeAllHallsAssignment();
+  const matchRes = results.find(r => r.tr === tr);
+  if (!matchRes || matchRes.students.length === 0) {
+    alert('هذه القاعة لا تحتوي على أي طلاب حالياً.');
+    return;
+  }
+
+  const baseMeta = getBaseMeta();
+  const safeCourse = (baseMeta.courseCode || baseMeta.courseName || 'Course').replace(/[\/:*?"<>|]/g, '_');
+  const safeHall = matchRes.hallName.replace(/[\/:*?"<>|]/g, '_');
+  const deptPrefix = matchRes.dept !== 'ALL' ? `${matchRes.dept}_` : '';
+
+  const buf = await buildMultiSheetWorkbook([matchRes], baseMeta);
+  saveAs(
+    new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    `Attendance_${safeCourse}_${deptPrefix}${safeHall}.xlsx`
+  );
+}
+
+async function generateUnifiedWorkbook() {
+  if (!templateArrayBuffer) {
+    alert('من فضلك ارفع ملف الفورم الرسمي (Attendance_Sheet.xlsx) في الخطوة رقم 2 أولاً.');
+    return;
+  }
+  if (!selectedCourseKey || !allCoursesData[selectedCourseKey] || !currentStudents.length) {
+    alert('من فضلك ارفع ملفات الطلاب واختر المقرر أولاً.');
+    return;
+  }
+
+  const { results } = computeAllHallsAssignment();
+  const tasks = results.filter(r => r.students.length > 0);
+
+  if (!tasks.length) {
+    alert('لا يوجد أي طلاب مطابقين للقاعات المدخلة.');
+    return;
+  }
+
+  const baseMeta = getBaseMeta();
+  const safeCourse = (baseMeta.courseCode || baseMeta.courseName || 'Course').replace(/[\/:*?"<>|]/g, '_');
+  const buf = await buildMultiSheetWorkbook(tasks, baseMeta);
+
+  saveAs(
+    new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+    `Attendance_${safeCourse}_All_Halls.xlsx`
+  );
+}
+</script>
+</body>
+</html>
