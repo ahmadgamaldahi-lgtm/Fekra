@@ -1016,6 +1016,7 @@ function recalcHalls() {
 // - Continuous student rows (1..N) with NO empty trailing rows
 // - Header once at top; footer/signatures ONCE at very end under last student
 // - Horizontal Page Break every 30 students + fitToWidth=1, fitToHeight=0
+// - Narrow top/bottom margins (0.25) so all 30 students fit on Page 1
 // =========================================================================
 
 function colLetterToNum(letters) {
@@ -1137,6 +1138,13 @@ function configurePrintSetup(doc, ns) {
   if (pageSetup) {
     pageSetup.setAttribute('fitToWidth', '1');
     pageSetup.setAttribute('fitToHeight', '0');
+  }
+  const pageMargins = doc.getElementsByTagName('pageMargins')[0];
+  if (pageMargins) {
+    pageMargins.setAttribute('top', '0.25');
+    pageMargins.setAttribute('bottom', '0.25');
+    pageMargins.setAttribute('header', '0.1');
+    pageMargins.setAttribute('footer', '0.1');
   }
 }
 
@@ -1284,7 +1292,7 @@ function populateSingleHallContinuousXml(origSheetXmlStr, hallStudents, meta, ge
   }
 
   // 3. Append Footer / Signatures / Attendance Summary ONCE directly under last student
-  const footerShift = totalHallStudents - MAX_STUDENTS_PER_PAGE; // aligns row 44 -> (14 + totalHallStudents)
+  const footerShift = totalHallStudents - MAX_STUDENTS_PER_PAGE;
   let maxNewRow = FIRST_STUDENT_ROW + Math.max(0, totalHallStudents - 1);
 
   footerRows.forEach(fr => {
